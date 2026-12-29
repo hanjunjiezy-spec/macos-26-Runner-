@@ -1,0 +1,6 @@
+artifacts/
+diagnostics/
+*.age
+*.img
+*.dbr
+.DS_Store

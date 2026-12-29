@@ -1,0 +1,157 @@
+name: sheng macOS 27.3 dual boot (12GB / 150GiB unixnu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ram:
+        description: "UEFI RAM memory-map target"
+        type: choice
+        options: ["12gb", "8gb", "16gb"]
+        default: "12gb"
+
+permissions:
+  contents: write
+
+jobs:
+  images:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      UNIXNU_IPSW_JOBS: 16
+      SHENG_RAM_GB: ${{ inputs.ram || '12gb' }}
+      ARTIFACT_RECIPIENT: ${{ vars.UNIXNU_ARTIFACT_RECIPIENT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify build secrets and recipient
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+        run: |
+          if [[ ! $UNIXNU_UNIQUE_CHIP_ID =~ ^[0-9a-fA-F]{8,16}$ ||
+                $UNIXNU_UNIQUE_CHIP_ID =~ ^0+$ ||
+                -z $UNIXNU_LAB_PASSWORD ||
+                ! $ARTIFACT_RECIPIENT =~ ^age1[0-9a-z]+$ ]]; then
+            printf 'Configure Secrets UNIXNU_UNIQUE_CHIP_ID + UNIXNU_LAB_PASSWORD and Variable UNIXNU_ARTIFACT_RECIPIENT.\n' >&2
+            exit 1
+          fi
+
+      - name: Select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Prepare sources and install UniXNU v1.1.1 build tools
+        env:
+          BUILD_WORKSPACE: ${{ runner.temp }}/sheng-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          df -h "$RUNNER_TEMP"
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup \
+            blacktop/tap/ipsw unifdef zstd openssl@3 glslang age
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$RUNNER_TEMP/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+
+          bash prepare-sources.sh "$BUILD_WORKSPACE"
+          RUST_CHANNEL="stable"
+          if [ -f "$BUILD_WORKSPACE/NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - "$BUILD_WORKSPACE/NativeMetal/rust-toolchain.toml" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path(sys.argv[1]).read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+      - name: Build 12GB boot image and 150GiB unixnu root image
+        id: build
+        env:
+          BUILD_WORKSPACE: ${{ runner.temp }}/sheng-${{ github.run_id }}-${{ github.run_attempt }}
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+        run: |
+          if ! bash build-macos.sh "$BUILD_WORKSPACE" >"$RUNNER_TEMP/sheng-build.log" 2>&1; then
+            printf 'The build failed. The full log will be encrypted for download.\n' >&2
+            exit 1
+          fi
+
+      - name: Encrypt device-specific artifacts
+        id: package
+        env:
+          BUILD_WORKSPACE: ${{ runner.temp }}/sheng-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -o pipefail
+          df -h "$BUILD_WORKSPACE"
+          target="$BUILD_WORKSPACE/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos"
+          boot_img="$target/boot/boot-${SHENG_RAM_GB}.img"
+          [ -f "$boot_img" ] || boot_img="$target/boot/boot.img"
+          mkdir -p artifacts
+          for file in "$boot_img" "$target/package.manifest.json" "$target/runtime/data.dbr" \
+                      "$target/userdata/unixnu-root.json"; do
+            age -r "$ARTIFACT_RECIPIENT" -o "artifacts/${file##*/}.age" "$file"
+          done
+          zstd -T0 -3 -c "$target/userdata/unixnu-root.img" \
+            | age -r "$ARTIFACT_RECIPIENT" \
+            | split -b 1024m -a 3 - artifacts/unixnu-root.img.zst.age.part-
+          cd artifacts
+          shasum -a 256 *.age *.age.part-* > SHA256SUMS
+
+      - name: Encrypt diagnostic log on failure
+        id: failure_report
+        if: ${{ failure() && steps.build.outcome == 'failure' }}
+        run: |
+          mkdir -p diagnostics
+          age -r "$ARTIFACT_RECIPIENT" -o diagnostics/sheng-build.log.age "$RUNNER_TEMP/sheng-build.log"
+
+      - name: Publish encrypted artifacts to Draft Release
+        if: ${{ !cancelled() && (steps.package.outcome == 'success' || steps.failure_report.outcome == 'success') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_STATUS: ${{ steps.package.outcome }}
+        run: |
+          tag="sheng-macos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [[ $PACKAGE_STATUS == success ]]; then
+            files=(artifacts/*.age artifacts/*.age.part-* artifacts/SHA256SUMS)
+            description="Encrypted Xiaomi Pad 6S Pro (${SHENG_RAM_GB}) macOS 27.3 dual-boot images targeting the 150 GiB unixnu partition (data_gib=125)."
+          else
+            files=(diagnostics/sheng-build.log.age)
+            description="Encrypted diagnostic log from an unsuccessful build."
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "sheng macOS 27.3 dual-boot ${SHENG_RAM_GB} (run ${GITHUB_RUN_NUMBER})" \
+            --notes "$description" "${files[@]}"
