@@ -139,9 +139,17 @@ jobs:
       - name: Encrypt diagnostic log on failure
         id: failure_report
         if: ${{ failure() && steps.build.outcome == 'failure' }}
+        env:
+          BUILD_WORKSPACE: ${{ runner.temp }}/sheng-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           mkdir -p diagnostics
-          age -r "$ARTIFACT_RECIPIENT" -o diagnostics/sheng-build.log.age "$RUNNER_TEMP/sheng-build.log"
+          cp "$RUNNER_TEMP/sheng-build.log" diagnostics/combined.log
+          klog="$BUILD_WORKSPACE/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/logs/kernel-bootstrap.log"
+          if [ -f "$klog" ]; then
+            printf '\n=== TAIL OF kernel-bootstrap.log ===\n' >> diagnostics/combined.log
+            tail -n 300 "$klog" >> diagnostics/combined.log
+          fi
+          age -r "$ARTIFACT_RECIPIENT" -o diagnostics/sheng-build.log.age diagnostics/combined.log
 
       - name: Publish encrypted artifacts to Draft Release
         if: ${{ !cancelled() && (steps.package.outcome == 'success' || steps.failure_report.outcome == 'success') }}

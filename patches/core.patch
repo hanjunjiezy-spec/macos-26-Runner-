@@ -1,5 +1,5 @@
 diff --git a/patches/xnu-12377/bcm2837-machine-config.patch b/patches/xnu-12377/bcm2837-machine-config.patch
-index 9b057e6..41883a8 100644
+index 9b057e6..7ef31c9 100644
 --- a/patches/xnu-12377/bcm2837-machine-config.patch
 +++ b/patches/xnu-12377/bcm2837-machine-config.patch
 @@ -153,7 +153,7 @@ index e37762bc..fadccb01 100644
@@ -7,7 +7,7 @@ index 9b057e6..41883a8 100644
   COMPONENT_IMPORT_LIST = $(filter-out $(COMPONENT),$(COMPONENT_LIST))
   
 -+MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837
-++MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837 -march=armv8.5-a
+++MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837 -march=armv8.5-a -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1 -D__ARM_ARCH_8_4__=1 -D__ARM_ARCH_8_5__=1
   MACHINE_FLAGS_ARM64_T8101 = -DARM64_BOARD_CONFIG_T8101			-mcpu=apple-a14
   MACHINE_FLAGS_ARM64_T8103 = -DARM64_BOARD_CONFIG_T8103                  -mcpu=apple-a14
   MACHINE_FLAGS_ARM64_T6000 = -DARM64_BOARD_CONFIG_T6000			-mcpu=apple-a14
